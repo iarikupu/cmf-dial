@@ -2,57 +2,112 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var engine: DialEngine
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var initialTab: Tab = .overview
 
     var body: some View {
+        let job = engine.preset.id
         HStack(spacing: 0) {
             Sidebar().frame(width: 252)
             Rectangle().fill(Theme.line).frame(width: 1)
             MainColumn(tab: initialTab).padding(22)
         }
         .frame(minWidth: 960, minHeight: 620)
-        .background(Theme.bg)
+        .background { ZStack { Theme.bg; AmbientGlow() }.ignoresSafeArea() }
         .preferredColorScheme(engine.settings.appearance == "light" ? .light : engine.settings.appearance == "dark" ? .dark : nil)
         .overlay(alignment: .top) { NoticeToast() }
+        .environment(\.dialTint, Theme.dial(job))
+        .environment(\.dialInk, Theme.ink(job))
+        .tint(Theme.dial(job))
+        // The whole window glides to the new job's colour (sidebar pick, or switching to an app with its own job).
+        .animation(reduceMotion ? .easeInOut(duration: 0.2) : .smooth(duration: 0.65), value: job)
         .task { engine.start() }
+    }
+}
+
+/// A wash of the current dial colour behind the main column. Brightens briefly on each turn.
+struct AmbientGlow: View {
+    @EnvironmentObject var engine: DialEngine
+    @Environment(\.dialTint) private var tint
+    @Environment(\.colorScheme) private var scheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width, h = geo.size.height
+            let strength = scheme == .dark ? 0.30 : 0.20
+            ZStack {
+                RadialGradient(colors: [tint.opacity(strength), tint.opacity(0)],
+                               center: UnitPoint(x: 0.44, y: 0.48), startRadius: 0, endRadius: max(w, h) * 0.55)
+                RadialGradient(colors: [tint.opacity(strength * 0.55), tint.opacity(0)],
+                               center: UnitPoint(x: 0.98, y: 0.02), startRadius: 0, endRadius: max(w, h) * 0.35)
+            }
+            .keyframeAnimator(initialValue: 1.0, trigger: engine.pulse) { c, v in
+                c.opacity(reduceMotion ? 1 : v)
+            } keyframes: { _ in
+                KeyframeTrack { LinearKeyframe(1.45, duration: 0.06); CubicKeyframe(1.0, duration: 0.7) }
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 
 struct NoticeToast: View {
     @EnvironmentObject var engine: DialEngine
+    @Environment(\.dialTint) private var tint
     var body: some View {
         if let n = engine.notice {
             HStack(spacing: 8) {
-                Circle().fill(Theme.accent).frame(width: 6, height: 6)
+                Circle().fill(tint).frame(width: 6, height: 6)
                 Text(n).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.text)
             }
             .padding(.horizontal, 14).padding(.vertical, 8)
             .background(.ultraThickMaterial, in: Capsule())
             .overlay(Capsule().strokeBorder(Theme.line))
             .padding(.top, 14)
-            .transition(.move(edge: .top).combined(with: .opacity))
+            .transition(.dropBlur(-24).combined(with: .scale(scale: 0.92, anchor: .top)))
         }
     }
 }
 
 enum Tab: String, CaseIterable, Identifiable {
-    case overview = "OVERVIEW", presses = "PRESSES", controls = "CONTROLS", reconnect = "RECONNECT"
+    case overview = "OVERVIEW", presses = "PRESSES", apps = "APPS", controls = "CONTROLS", settings = "SETTINGS"
     var id: String { rawValue }
 }
 
 struct MainColumn: View {
     @EnvironmentObject var engine: DialEngine
+    @Environment(\.dialTint) private var tint
+    @Environment(\.dialInk) private var ink
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var tab: Tab
+    @State private var forward = true
     @Namespace private var tabNS
     init(tab: Tab = .overview) { _tab = State(initialValue: tab) }
+
+    /// New tab slides in from the side you moved towards; the old one leaves the other way.
+    private var tabTransition: AnyTransition {
+        .asymmetric(insertion: .slideBlur(forward ? 40 : -40, reduceMotion: reduceMotion),
+                    removal: .slideBlur(forward ? -40 : 40, reduceMotion: reduceMotion))
+    }
+
+    private func select(_ t: Tab) {
+        guard t != tab else { return }
+        let all = Tab.allCases
+        forward = all.firstIndex(of: t)! > all.firstIndex(of: tab)!
+        // Let the outgoing view pick up the new direction before it's removed.
+        DispatchQueue.main.async {
+            withAnimation(reduceMotion ? .easeInOut(duration: 0.2) : .spring(response: 0.42, dampingFraction: 0.86)) { tab = t }
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             StatusHeader()
             StatusStrip()
 
-            if !engine.accessibilityOK { AccessibilityCard().transition(.move(edge: .top).combined(with: .opacity)) }
-            if engine.connected && engine.dialMode == .off { DialSetupCard().transition(.move(edge: .top).combined(with: .opacity)) }
+            if !engine.accessibilityOK { AccessibilityCard().transition(.dropBlur(-16, reduceMotion: reduceMotion)) }
+            if engine.connected && engine.dialMode == .off { DialSetupCard().transition(.dropBlur(-16, reduceMotion: reduceMotion)) }
 
             tabBar
 
@@ -67,19 +122,23 @@ struct MainColumn: View {
                         }
                         .frame(width: 262)
                     }
-                    .transition(.asymmetric(insertion: .move(edge: .leading).combined(with: .opacity), removal: .opacity))
+                    .transition(tabTransition)
                 case .presses:
                     ScrollView { PressesPanel() }
                         .scrollIndicators(.hidden)
-                        .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                        .transition(tabTransition)
+                case .apps:
+                    ScrollView { AppsPanel() }
+                        .scrollIndicators(.hidden)
+                        .transition(tabTransition)
                 case .controls:
                     ScrollView { OnBudsPanel() }
                         .scrollIndicators(.hidden)
-                        .transition(.opacity.combined(with: .scale(scale: 0.98)))
-                case .reconnect:
-                    ScrollView { ReconnectPanel() }
+                        .transition(tabTransition)
+                case .settings:
+                    ScrollView { VStack(spacing: 14) { ReconnectPanel(); GeneralPanel() } }
                         .scrollIndicators(.hidden)
-                        .transition(.opacity.combined(with: .scale(scale: 0.98)))
+                        .transition(tabTransition)
                 }
             }
             .frame(maxHeight: .infinity, alignment: .top)
@@ -92,20 +151,28 @@ struct MainColumn: View {
     private var tabBar: some View {
         HStack(spacing: 4) {
             ForEach(Tab.allCases) { t in
-                Text(t.rawValue)
-                    .font(Theme.mono(10.5))
-                    .foregroundStyle(tab == t ? Theme.bg : Theme.dim)
-                    .padding(.horizontal, 14).padding(.vertical, 7)
-                    .background {
-                        if tab == t { Capsule().fill(Theme.text).matchedGeometryEffect(id: "tab", in: tabNS) }
-                    }
-                    .contentShape(Capsule())
-                    .onTapGesture { withAnimation(.spring(response: 0.4, dampingFraction: 0.82)) { tab = t } }
+                Button { select(t) } label: {
+                    Text(t.rawValue)
+                        .font(Theme.mono(10.5))
+                        .foregroundStyle(tab == t ? ink : Theme.dim)
+                        .padding(.horizontal, 14).padding(.vertical, 7)
+                        .background {
+                            if tab == t {
+                                Capsule().fill(tint)
+                                    .shadow(color: tint.opacity(0.45), radius: 8, y: 2)
+                                    .matchedGeometryEffect(id: "tab", in: tabNS)
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(t.rawValue.capitalized)
+                .accessibilityAddTraits(tab == t ? .isSelected : [])
             }
             Spacer()
         }
         .padding(4)
-        .background(Theme.surface, in: Capsule())
+        .background(Theme.surface.opacity(0.8), in: Capsule())
         .overlay(Capsule().strokeBorder(Theme.line))
         .fixedSize(horizontal: true, vertical: false)
     }
@@ -115,15 +182,39 @@ struct MainColumn: View {
 
 struct StatusHeader: View {
     @EnvironmentObject var engine: DialEngine
+    @Environment(\.dialTint) private var tint
 
     var body: some View {
         HStack(alignment: .center, spacing: 12) {
             DotText(text: engine.deviceName, dot: 2.3, gap: 1.2)
+            jobChip
             Spacer()
             Text(engine.settings.enabled ? "REMAPPING ON" : "PAUSED")
                 .font(Theme.mono(10)).foregroundStyle(Theme.dim)
-            Toggle("", isOn: $engine.settings.enabled.animation(.snappy)).labelsHidden().toggleStyle(.switch).tint(Theme.accent)
+            Toggle("", isOn: $engine.settings.enabled.animation(.snappy)).labelsHidden().toggleStyle(.switch)
         }
+    }
+
+    /// Names the live job next to its colour, so colour is never the only cue.
+    private var jobChip: some View {
+        HStack(spacing: 6) {
+            Image(systemName: engine.preset.symbol).font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(tint)
+                .contentTransition(.symbolEffect(.replace))
+            Text(engine.preset.title).font(.system(size: 11.5, weight: .semibold)).foregroundStyle(Theme.text)
+                .contentTransition(.interpolate)
+            if let p = engine.activeProfile {
+                Text("in \(p.name)").font(.system(size: 11.5)).foregroundStyle(Theme.dim)
+                    .transition(.opacity.combined(with: .move(edge: .leading)))
+            }
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .background(tint.opacity(0.14), in: Capsule())
+        .overlay(Capsule().strokeBorder(tint.opacity(0.4), lineWidth: 1))
+        .opacity(engine.settings.enabled ? 1 : 0.5)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Dial does: \(engine.preset.title)\(engine.activeProfile.map { " in \($0.name)" } ?? "")")
     }
 }
 
@@ -133,8 +224,8 @@ struct StatusStrip: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            cell("BUDS", dot: engine.connected ? .green : Theme.accent,
-                 value: engine.connected ? "ON" : "OFF", valueColor: engine.connected ? Theme.text : Theme.accent)
+            cell("BUDS", dot: engine.connected ? Theme.good : Theme.alert,
+                 value: engine.connected ? "ON" : "OFF", valueColor: engine.connected ? Theme.text : Theme.alert)
             divider
             battery("LEFT", engine.battery.left, engine.battery.leftCharging)
             divider
@@ -142,15 +233,15 @@ struct StatusStrip: View {
             divider
             battery("CASE", engine.battery.caseLevel, engine.battery.caseCharging)
             divider
-            cell("SOUND", dot: engine.outputIsBuds ? .green : Theme.dim,
+            cell("SOUND", dot: engine.outputIsBuds ? Theme.good : Theme.dim,
                  value: engine.outputIsBuds ? "BUDS" : "MAC", valueColor: engine.outputIsBuds ? Theme.text : Theme.dim)
             divider
-            cell("DIAL", dot: engine.dialMode == .volume ? .green : (engine.dialMode == .off ? Theme.accent : Theme.dim),
+            cell("DIAL", dot: engine.dialMode == .volume ? Theme.good : (engine.dialMode == .off ? Theme.alert : Theme.dim),
                  value: engine.dialMode == .volume ? "ON" : (engine.dialMode == .off ? "OFF" : "--"),
-                 valueColor: engine.dialMode == .off ? Theme.accent : Theme.text)
+                 valueColor: engine.dialMode == .off ? Theme.alert : Theme.text)
         }
         .padding(.vertical, 10)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .background(Theme.surface.opacity(0.78), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.line))
         .help(engine.connected ? "Output: \(engine.outputName)" : "Open the case lid or press ⌘R to connect")
     }
@@ -170,18 +261,30 @@ struct StatusStrip: View {
 
     private func battery(_ label: String, _ level: Int?, _ charging: Bool) -> some View {
         let connected = engine.connected && level != nil
+        let lvl = level ?? 0
+        let colour = !connected ? Theme.dim.opacity(0.5) : (lvl < 20 ? Theme.alert : (lvl < 50 ? Theme.caution : Theme.good))
         return VStack(spacing: 7) {
             HStack(spacing: 3) {
-                DotText(text: connected ? "\(level!)%" : "--", dot: 2.6, gap: 1.3,
-                        color: connected ? ((level ?? 100) < 20 ? Theme.accent : Theme.text) : Theme.dim)
-                if charging { Image(systemName: "bolt.fill").font(.system(size: 9)).foregroundStyle(.green) }
+                DotText(text: connected ? "\(lvl)%" : "--", dot: 2.6, gap: 1.3,
+                        color: connected ? (lvl < 20 ? Theme.alert : Theme.text) : Theme.dim, rolling: true)
+                if charging {
+                    Image(systemName: "bolt.fill").font(.system(size: 9)).foregroundStyle(Theme.good)
+                        .symbolEffect(.pulse, options: .repeating)
+                }
             }
             HStack(spacing: 5) {
-                Circle().fill(connected ? Color.green : Theme.dim.opacity(0.5)).frame(width: 5, height: 5)
+                // five-dot level gauge
+                HStack(spacing: 1.5) {
+                    ForEach(0..<5, id: \.self) { i in
+                        Circle().fill(connected && lvl > i * 20 ? colour : Theme.dim.opacity(0.25)).frame(width: 3.5, height: 3.5)
+                    }
+                }
                 DotText(text: label, dot: 1.4, gap: 0.9, color: Theme.dim)
             }
         }
         .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(label.capitalized) battery \(connected ? "\(lvl) percent" : "unknown")\(charging ? ", charging" : "")")
     }
 }
 
@@ -189,18 +292,18 @@ struct AccessibilityCard: View {
     @EnvironmentObject var engine: DialEngine
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: "hand.raised").font(.title3).foregroundStyle(Theme.accent)
+            Image(systemName: "hand.raised").font(.title3).foregroundStyle(Theme.alert)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Allow keyboard control").font(.system(size: 13.5, weight: .medium))
                 Text("CMF Dial needs Accessibility access to switch apps and press shortcuts for you.")
                     .font(.system(size: 11.5)).foregroundStyle(Theme.dim)
             }
             Spacer()
-            Button("Open Settings") { engine.requestAccessibility() }.buttonStyle(.borderedProminent).tint(Theme.accent)
+            Button("Open Settings") { engine.requestAccessibility() }.buttonStyle(.borderedProminent).tint(Theme.alert)
         }
         .padding(10)
-        .background(Theme.accent.opacity(0.10), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.accent.opacity(0.4)))
+        .background(Theme.alert.opacity(0.10), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.alert.opacity(0.4)))
     }
 }
 
@@ -208,7 +311,7 @@ struct DialSetupCard: View {
     @EnvironmentObject var engine: DialEngine
     var body: some View {
         HStack(spacing: 14) {
-            Image(systemName: "dial.medium").font(.title3).foregroundStyle(Theme.accent)
+            Image(systemName: "dial.medium").font(.title3).foregroundStyle(Theme.alert)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Turn on the dial").font(.system(size: 13.5, weight: .medium))
                 Text("Dial rotation is set to \"no action\" on your buds. Switch it to Volume so it can report turns.")
@@ -216,11 +319,11 @@ struct DialSetupCard: View {
             }
             Spacer()
             Button(engine.changingDial ? "Setting…" : "Enable") { engine.setDialRotation(volume: true) }
-                .buttonStyle(.borderedProminent).tint(Theme.accent).disabled(engine.changingDial)
+                .buttonStyle(.borderedProminent).tint(Theme.alert).disabled(engine.changingDial)
         }
         .padding(10)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.line))
+        .background(Theme.alert.opacity(0.08), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Theme.alert.opacity(0.35)))
     }
 }
 
@@ -228,6 +331,9 @@ struct DialSetupCard: View {
 
 struct CaseStage: View {
     @EnvironmentObject var engine: DialEngine
+    @Environment(\.dialTint) private var tint
+    @State private var upHits = 0
+    @State private var downHits = 0
 
     var body: some View {
         Panel(title: "CASE", trailing: Assets.image("smart-dial") == nil ? AnyView(swatches) : nil) {
@@ -242,12 +348,14 @@ struct CaseStage: View {
                 HStack(spacing: 10) {
                     tryButton(up: false)
                     Text(engine.preset.title).font(.system(size: 12.5, weight: .semibold)).lineLimit(1)
-                        .contentTransition(.interpolate).animation(.smooth, value: engine.preset.title)
-                        .frame(minWidth: 90)
+                        .contentTransition(.interpolate)
+                        .frame(minWidth: 110)
                     tryButton(up: true)
                 }
             }
         }
+        // Light up the button for the direction the dial just turned.
+        .onChange(of: engine.angle) { old, new in if new > old { upHits += 1 } else if new < old { downHits += 1 } }
     }
 
     private var swatches: some View {
@@ -262,14 +370,24 @@ struct CaseStage: View {
     }
 
     private func tryButton(up: Bool) -> some View {
-        Button { engine.trigger(up: up) } label: {
+        let hits = up ? upHits : downHits
+        return Button { engine.trigger(up: up) } label: {
             HStack(spacing: 6) {
                 Image(systemName: up ? "arrow.clockwise" : "arrow.counterclockwise").font(.system(size: 12, weight: .bold))
+                    .symbolEffect(.bounce, value: hits)
                 Text(up ? engine.upTitle : engine.downTitle).font(.system(size: 11)).lineLimit(1).minimumScaleFactor(0.8)
+                    .contentTransition(.interpolate)
             }
-            .frame(width: 104, height: 28)
+            .frame(width: 112, height: 30)
         }
-        .buttonStyle(.bordered)
+        .buttonStyle(TintButtonStyle())
+        .keyframeAnimator(initialValue: 0.0, trigger: hits) { c, v in
+            c.overlay(Capsule().strokeBorder(tint.opacity(v), lineWidth: 1 + 1.5 * v).allowsHitTesting(false))
+                .shadow(color: tint.opacity(0.7 * v), radius: 10 * v)
+                .scaleEffect(1 + 0.05 * v)
+        } keyframes: { _ in
+            KeyframeTrack { LinearKeyframe(1, duration: 0.05); CubicKeyframe(0, duration: 0.45) }
+        }
         .help("Try it without touching the dial")
     }
 }
@@ -280,9 +398,9 @@ struct BatteryReadout: View {
     let charging: Bool
     var body: some View {
         VStack(spacing: 6) {
-            DotText(text: level.map { "\($0)" } ?? "--", dot: 3, gap: 1.4, color: level.map { $0 < 20 ? Theme.accent : Theme.text } ?? Theme.dim)
+            DotText(text: level.map { "\($0)" } ?? "--", dot: 3, gap: 1.4, color: level.map { $0 < 20 ? Theme.alert : Theme.text } ?? Theme.dim)
                 .overlay(alignment: .topTrailing) {
-                    if charging { Image(systemName: "bolt.fill").font(.system(size: 9)).foregroundStyle(.green).offset(x: 12, y: -4) }
+                    if charging { Image(systemName: "bolt.fill").font(.system(size: 9)).foregroundStyle(Theme.good).offset(x: 12, y: -4) }
                 }
             DotText(text: label, dot: 1.6, gap: 1.0, color: Theme.dim)
         }
@@ -291,27 +409,35 @@ struct BatteryReadout: View {
 
 struct EventPill: View {
     @EnvironmentObject var engine: DialEngine
+    @Environment(\.dialTint) private var tint
+    @Environment(\.dialInk) private var ink
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         ZStack {
             if let e = engine.lastEvent {
                 HStack(spacing: 10) {
+                    Image(systemName: e.press != nil ? "hand.tap.fill" : (e.up ? "arrow.clockwise" : "arrow.counterclockwise"))
+                        .font(.system(size: 11, weight: .heavy)).foregroundStyle(ink)
+                        .frame(width: 22, height: 22)
+                        .background(tint, in: Circle())
                     if let p = e.press {
-                        Image(systemName: "hand.tap.fill").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.accent)
                         Text(p.uppercased()).font(Theme.mono(10)).foregroundStyle(Theme.dim)
-                    } else {
-                        Image(systemName: e.up ? "arrow.clockwise" : "arrow.counterclockwise").font(.system(size: 12, weight: .bold)).foregroundStyle(Theme.accent)
                     }
-                    Image(systemName: e.symbol)
-                    Text(e.title).font(.system(size: 13, weight: .medium)).lineLimit(1)
+                    Image(systemName: e.symbol).foregroundStyle(tint)
+                    Text(e.title).font(.system(size: 13, weight: .semibold)).lineLimit(1)
                 }
-                .padding(.horizontal, 16).padding(.vertical, 8)
-                .background(Theme.surface2, in: Capsule())
-                .overlay(Capsule().strokeBorder(Theme.accent.opacity(0.7), lineWidth: 1.2))
+                .padding(.leading, 6).padding(.trailing, 16).padding(.vertical, 6)
+                .background(tint.opacity(0.16), in: Capsule())
+                .overlay(Capsule().strokeBorder(tint.opacity(0.75), lineWidth: 1.2))
+                .shadow(color: tint.opacity(0.35), radius: 12, y: 4)
                 .id(e.id)
+                // Arrives from the side the dial turned towards; a press pops up from below.
                 .transition(.asymmetric(
-                    insertion: .scale(scale: 0.8).combined(with: .move(edge: .bottom)).combined(with: .opacity),
-                    removal: .opacity.combined(with: .scale(scale: 0.95))))
+                    insertion: e.press != nil
+                        ? .scale(scale: 0.7).combined(with: .opacity)
+                        : .slideBlur(e.up ? 28 : -28, reduceMotion: reduceMotion).combined(with: .scale(scale: 0.9)),
+                    removal: .opacity.combined(with: .scale(scale: 0.96))))
             } else {
                 Text(engine.settings.enabled ? "Turn the dial on your case" : "Paused")
                     .font(.system(size: 12.5)).foregroundStyle(Theme.dim).transition(.opacity)
@@ -325,14 +451,14 @@ struct EventPill: View {
 
 struct VolumePanel: View {
     @EnvironmentObject var engine: DialEngine
+    @Environment(\.dialTint) private var tint
     private let segments = 16        // the dial moves exactly one segment per tick
 
     var body: some View {
         Panel(title: "VOLUME") {
             VStack(alignment: .leading, spacing: 12) {
                 HStack(alignment: .bottom) {
-                    DotText(text: engine.volume.map { "\(Int(($0 * 100).rounded()))" } ?? "--", dot: 3.6, gap: 1.6)
-                        .contentTransition(.numericText())
+                    DotText(text: engine.volume.map { "\(Int(($0 * 100).rounded()))" } ?? "--", dot: 3.6, gap: 1.6, rolling: true)
                     DotText(text: "%", dot: 2.0, gap: 1.0, color: Theme.dim).padding(.bottom, 2)
                     Spacer()
                     HStack(spacing: 8) {
@@ -353,11 +479,12 @@ struct VolumePanel: View {
             ForEach(0..<segments, id: \.self) { i in
                 let on = i < level
                 let isGhost = ghostIdx == i
+                // Lit steps ramp up in the dial colour; the "ghost" step a remapped turn reports flashes bright.
                 Capsule()
-                    .fill(isGhost ? Theme.accent : (on ? Theme.text : Theme.surface2))
+                    .fill(isGhost ? Theme.text : (on ? tint.opacity(0.5 + 0.5 * Double(i + 1) / Double(max(level, 1))) : Theme.surface2))
                     .frame(height: 14)
-                    .scaleEffect(y: isGhost ? 1.45 : 1)
-                    .shadow(color: isGhost ? Theme.accent.opacity(0.8) : .clear, radius: 6)
+                    .scaleEffect(y: isGhost ? 1.5 : 1)
+                    .shadow(color: isGhost ? tint : .clear, radius: 7)
                     .animation(.spring(response: 0.25, dampingFraction: 0.65), value: isGhost)
                     .animation(.easeOut(duration: 0.18), value: on)
             }
@@ -371,7 +498,7 @@ struct VolumePanel: View {
                 Text("Sound is on \(engine.outputName), not your buds.")
                     .font(.system(size: 11)).foregroundStyle(Theme.dim).lineLimit(2)
                 Spacer(minLength: 6)
-                Button("Use buds") { engine.useAsOutput() }.controlSize(.small).buttonStyle(.borderedProminent).tint(Theme.accent)
+                Button("Use buds") { engine.useAsOutput() }.controlSize(.small).buttonStyle(.borderedProminent)
             }
         } else {
             Text(engine.settings.presetID == "volume" ? "Turning the dial changes this level."
@@ -383,9 +510,8 @@ struct VolumePanel: View {
     private func roundButton(_ symbol: String, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 13, weight: .bold)).frame(width: 32, height: 32)
-                .background(Theme.surface2, in: Circle()).overlay(Circle().strokeBorder(Theme.line))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(TintButtonStyle(shape: AnyShape(Circle())))
     }
 }
 
@@ -393,6 +519,7 @@ struct VolumePanel: View {
 
 struct ReconnectPanel: View {
     @EnvironmentObject var engine: DialEngine
+    @Environment(\.dialTint) private var tint
 
     var body: some View {
         Panel(title: "RECONNECT") {
@@ -411,7 +538,7 @@ struct ReconnectPanel: View {
     private func shortcut(_ title: String, _ symbol: String, _ hint: String, key: KeyEquivalent, shift: Bool = false, _ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 10) {
-                Image(systemName: symbol).frame(width: 18).foregroundStyle(Theme.accent)
+                Image(systemName: symbol).frame(width: 18).foregroundStyle(tint)
                 Text(title).font(.system(size: 12.5, weight: .medium))
                 Spacer()
                 KeyHint(text: hint)
@@ -427,7 +554,7 @@ struct ReconnectPanel: View {
         HStack {
             Text(title).font(.system(size: 11.5)).foregroundStyle(Theme.dim)
             Spacer()
-            Toggle("", isOn: isOn.animation(.snappy)).labelsHidden().toggleStyle(.switch).controlSize(.mini).tint(Theme.accent)
+            Toggle("", isOn: isOn.animation(.snappy)).labelsHidden().toggleStyle(.switch).controlSize(.mini)
         }
     }
 }
@@ -475,6 +602,7 @@ private func dialOptions(_ e: GestureEntry) -> [UInt8] {
 
 struct OnBudsPanel: View {
     @EnvironmentObject var engine: DialEngine
+    @Environment(\.dialTint) private var tint
 
     var body: some View {
         Panel(title: "SET ON YOUR BUDS", trailing: AnyView(refreshButton)) {
@@ -506,7 +634,7 @@ struct OnBudsPanel: View {
 
     private func group(_ title: String, _ entries: [GestureEntry], editable: Bool) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            DotText(text: title, dot: 1.8, gap: 1.0, color: Theme.accent)
+            DotText(text: title, dot: 1.8, gap: 1.0, color: tint)
             ForEach(entries) { e in
                 HStack(spacing: 8) {
                     Text(typeName(e.type) + (e.common == 9 ? " (calls)" : ""))
@@ -533,6 +661,7 @@ struct OnBudsPanel: View {
 
 struct RecentPanel: View {
     @EnvironmentObject var engine: DialEngine
+    @Environment(\.dialTint) private var tint
     private let df: DateFormatter = { let f = DateFormatter(); f.timeStyle = .medium; return f }()
 
     var body: some View {
@@ -541,13 +670,13 @@ struct RecentPanel: View {
                 if engine.events.isEmpty { Text("Nothing yet").font(.system(size: 12)).foregroundStyle(Theme.dim) }
                 ForEach(engine.events.prefix(6)) { e in
                     HStack(spacing: 8) {
-                        Image(systemName: e.press != nil ? "hand.tap.fill" : (e.up ? "arrow.clockwise" : "arrow.counterclockwise")).font(.system(size: 10, weight: .bold)).foregroundStyle(Theme.accent)
+                        Image(systemName: e.press != nil ? "hand.tap.fill" : (e.up ? "arrow.clockwise" : "arrow.counterclockwise")).font(.system(size: 10, weight: .bold)).foregroundStyle(tint)
                         Image(systemName: e.symbol).font(.system(size: 11)).frame(width: 16)
                         Text(e.title).font(.system(size: 12)).lineLimit(1)
                         Spacer()
                         Text(df.string(from: e.date)).font(Theme.mono(10)).foregroundStyle(Theme.dim)
                     }
-                    .transition(.asymmetric(insertion: .move(edge: .top).combined(with: .opacity), removal: .opacity))
+                    .transition(.asymmetric(insertion: .dropBlur(-14), removal: .opacity))
                 }
             }
             .animation(.spring(response: 0.4, dampingFraction: 0.8), value: engine.events)
@@ -560,6 +689,7 @@ struct RecentPanel: View {
 
 struct PressesPanel: View {
     @EnvironmentObject var engine: DialEngine
+    @Environment(\.dialTint) private var tint
 
     var body: some View {
         VStack(spacing: 14) {
@@ -587,12 +717,12 @@ struct PressesPanel: View {
                     HStack {
                         Text("Ignore keyboard media keys").font(.system(size: 12)).foregroundStyle(Theme.text)
                         Spacer()
-                        Toggle("", isOn: $engine.settings.pressBluetoothOnly.animation(.snappy)).labelsHidden().toggleStyle(.switch).controlSize(.small).tint(Theme.accent)
+                        Toggle("", isOn: $engine.settings.pressBluetoothOnly.animation(.snappy)).labelsHidden().toggleStyle(.switch).controlSize(.small)
                     }
                     if !engine.accessibilityOK {
-                        Text("Needs Accessibility access (see the banner above).").font(.system(size: 11)).foregroundStyle(Theme.accent)
+                        Text("Needs Accessibility access (see the banner above).").font(.system(size: 11)).foregroundStyle(Theme.alert)
                     } else if !engine.tapRunning {
-                        Text("Press detection isn't running yet. Quit and reopen CMF Dial once.").font(.system(size: 11)).foregroundStyle(Theme.accent)
+                        Text("Press detection isn't running yet. Quit and reopen CMF Dial once.").font(.system(size: 11)).foregroundStyle(Theme.alert)
                     }
                 }
             }
@@ -608,7 +738,7 @@ struct PressesPanel: View {
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
                 Image(systemName: current == "leave" ? "hand.tap" : (Catalog.byID[current]?.symbol ?? "hand.tap"))
-                    .frame(width: 18).foregroundStyle(current == "leave" ? Theme.dim : Theme.accent)
+                    .frame(width: 18).foregroundStyle(current == "leave" ? Theme.dim : tint)
                     .contentTransition(.symbolEffect(.replace))
                 Text(p.title).font(.system(size: 12.5, weight: .medium))
                 Spacer()

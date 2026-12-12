@@ -28,12 +28,13 @@ enum CaseColour: String, CaseIterable, Identifiable {
 /// Top-down drawing of the CMF Buds Pro 2 case (lid up, buds in the tray) with the Smart Dial.
 struct CaseView: View {
     @EnvironmentObject var engine: DialEngine
+    @Environment(\.dialTint) private var tint
     private var colour: CaseColour { CaseColour(rawValue: engine.settings.caseColour) ?? .orange }
 
     var body: some View {
         ZStack {
             // soft glow under the case
-            Ellipse().fill(RadialGradient(colors: [Theme.accent.opacity(0.28), .clear], center: .center, startRadius: 0, endRadius: 230))
+            Ellipse().fill(RadialGradient(colors: [tint.opacity(0.28), .clear], center: .center, startRadius: 0, endRadius: 230))
                 .frame(width: 460, height: 360).offset(y: 40)
 
             // lid
@@ -82,7 +83,7 @@ struct CaseView: View {
     private var dial: some View {
         ZStack {
             // pulse ring on each tick
-            Circle().stroke(Theme.accent, lineWidth: 2.5).frame(width: 74, height: 74)
+            Circle().stroke(tint, lineWidth: 2.5).frame(width: 74, height: 74)
                 .keyframeAnimator(initialValue: Ring(), trigger: engine.pulse) { c, v in
                     c.scaleEffect(v.scale).opacity(v.opacity)
                 } keyframes: { _ in
@@ -98,7 +99,7 @@ struct CaseView: View {
                     Capsule().fill(.black.opacity(0.25)).frame(width: 1.4, height: 5)
                         .offset(y: -25).rotationEffect(.degrees(Double(i) * 15))
                 }
-                Circle().fill(Theme.accent).frame(width: 7, height: 7).offset(y: -15)
+                Circle().fill(tint).frame(width: 7, height: 7).offset(y: -15)
             }
             .frame(width: 58, height: 58)
             .shadow(color: .black.opacity(0.3), radius: 4, y: 2)

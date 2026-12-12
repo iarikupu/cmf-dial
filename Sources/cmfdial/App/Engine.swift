@@ -1,6 +1,16 @@
 import SwiftUI
 import IOBluetooth
 import ApplicationServices
+import ServiceManagement
+import UserNotifications
+
+/// A per-app override: while this app is in front, turning the dial runs `presetID` instead of the sidebar choice.
+struct AppProfile: Codable, Equatable, Identifiable {
+    var bundleID: String
+    var name: String
+    var presetID: String
+    var id: String { bundleID }
+}
 
 struct DialSettings: Codable, Equatable {
     var presetID = "apps"
@@ -17,6 +27,38 @@ struct DialSettings: Codable, Equatable {
     var press: [String: String] = [:]       // "single" | "double" | "triple" -> action id (absent = leave as is)
     var pressShell: [String: String] = [:]
     var pressBluetoothOnly = true           // ignore media keys that come from a keyboard
+    var accelerate = true                   // a fast spin repeats step-like actions (scroll, zoom, arrows…)
+    var appProfiles: [AppProfile] = []
+    var menuBarBattery = "buds"             // off | buds | case
+    var lowBatteryWarning = true
+}
+
+extension DialSettings {
+    /// Missing keys keep their defaults, so settings saved by an older build still load after new options are added.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func get<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T { (try? c.decodeIfPresent(T.self, forKey: key)) ?? fallback }
+        let d = DialSettings()
+        self = d
+        presetID = get(.presetID, d.presetID)
+        customUp = get(.customUp, d.customUp)
+        customDown = get(.customDown, d.customDown)
+        shellUp = get(.shellUp, d.shellUp)
+        shellDown = get(.shellDown, d.shellDown)
+        reversed = get(.reversed, d.reversed)
+        enabled = get(.enabled, d.enabled)
+        caseColour = get(.caseColour, d.caseColour)
+        autoOutput = get(.autoOutput, d.autoOutput)
+        autoDial = get(.autoDial, d.autoDial)
+        appearance = get(.appearance, d.appearance)
+        press = get(.press, d.press)
+        pressShell = get(.pressShell, d.pressShell)
+        pressBluetoothOnly = get(.pressBluetoothOnly, d.pressBluetoothOnly)
+        accelerate = get(.accelerate, d.accelerate)
+        appProfiles = get(.appProfiles, d.appProfiles)
+        menuBarBattery = get(.menuBarBattery, d.menuBarBattery)
+        lowBatteryWarning = get(.lowBatteryWarning, d.lowBatteryWarning)
+    }
 }
 
 struct GestureEntry: Identifiable, Equatable {
@@ -66,6 +108,9 @@ final class DialEngine: ObservableObject {
     @Published var ghost: Float?     // raw volume the dial just reported (shown briefly while remapped)
     @Published var outputName = "—"
     @Published var outputIsBuds = false
+    @Published var frontBundleID: String?
+    @Published var frontName = ""
+    @Published var loginItem: SMAppService.Status = .notRegistered
 
     /// Snapshot renders: sample data only — no Bluetooth, permissions or saved settings.
     var preview = false
@@ -79,6 +124,10 @@ final class DialEngine: ObservableObject {
     private var lastOutput: AudioDeviceID = 0
     private var opId: UInt8 = 10
     private let mediaTap = MediaKeyTap()
+    private var lastTick = Date.distantPast
+    private var lastTickUp = true
+    private var tickStreak = 0
+    private var warnedLow: Set<String> = []     // battery parts already warned about until they recover
 
     private static let key = "dialSettings.v1"
 
@@ -101,7 +150,17 @@ final class DialEngine: ObservableObject {
 
     // MARK: Derived
 
-    var preset: Preset { Catalog.presetByID[settings.presetID] ?? Catalog.presets[0] }
+    /// The per-app profile for the app in front, if there is one.
+    var activeProfile: AppProfile? {
+        guard let b = frontBundleID else { return nil }
+        return settings.appProfiles.first { $0.bundleID == b }
+    }
+
+    /// What turning the dial does right now: the front app's profile, else the sidebar choice.
+    var preset: Preset {
+        if let p = activeProfile, let pr = Catalog.presetByID[p.presetID] { return pr }
+        return Catalog.presetByID[settings.presetID] ?? Catalog.presets[0]
+    }
 
     private func resolved() -> (up: Bound, down: Bound) {
         var upID = preset.up, downID = preset.down
@@ -140,6 +199,11 @@ final class DialEngine: ObservableObject {
         if let n = device?.name { deviceName = n }
 
         watcher = VolumeWatcher { [weak self] id, v in self?.volumeChanged(id, v) }
+        frontAppChanged(NSWorkspace.shared.frontmostApplication)
+        NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: .main) { [weak self] n in
+            self?.frontAppChanged(n.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication)
+        }
+        refreshLoginItem()
         mediaTap.handler = { [weak self] key, down, pid in self?.mediaKey(key, down: down, pid: pid) ?? false }
         startTapIfPossible()
 
@@ -198,7 +262,8 @@ final class DialEngine: ObservableObject {
         if abs(v - a) < 0.001 { return }
         let up = v > a
         let r = resolved()
-        log("tick \(up ? "UP" : "DOWN") v=\(v) anchor=\(a) up=\(r.up.action.id) down=\(r.down.action.id) enabled=\(settings.enabled) preset=\(settings.presetID)")
+        let steps = spinSteps(up: up)
+        log("tick \(up ? "UP" : "DOWN") v=\(v) anchor=\(a) up=\(r.up.action.id) down=\(r.down.action.id) enabled=\(settings.enabled) preset=\(preset.id)\(activeProfile.map { " (profile \($0.name))" } ?? "") steps=\(steps)")
         let native = !settings.enabled || r.up.action.isVolume || r.down.action.isVolume
         if native {
             anchor = v
@@ -209,9 +274,24 @@ final class DialEngine: ObservableObject {
         let bound = up ? r.up : r.down
         record(up: up, bound: bound)
         showGhost(v)
-        if bound.action.id == "shell" { Input.shell(bound.shell) } else { bound.action.run() }
+        if bound.action.id == "shell" {
+            Input.shell(bound.shell)
+        } else {
+            for _ in 0..<(bound.action.repeats ? steps : 1) { bound.action.run() }
+        }
         ignoreUntil = Date().addingTimeInterval(0.2)
         Audio.setVolume(id, a)
+    }
+
+    /// 1 for a slow turn, up to 3 while the dial keeps spinning quickly in one direction.
+    /// Ticks arrive at most every ~0.2 s (the restore window above), so "quick" means under 0.35 s apart.
+    private func spinSteps(up: Bool) -> Int {
+        let now = Date()
+        if now.timeIntervalSince(lastTick) < 0.35 && up == lastTickUp { tickStreak += 1 } else { tickStreak = 0 }
+        lastTick = now
+        lastTickUp = up
+        guard settings.accelerate else { return 1 }
+        return tickStreak >= 4 ? 3 : (tickStreak >= 2 ? 2 : 1)
     }
 
     private func showGhost(_ v: Float) {
@@ -266,6 +346,7 @@ final class DialEngine: ObservableObject {
                     if let r = b[3] { battery.right = r.level; battery.rightCharging = r.charging }
                     if let c = b[4] { battery.caseLevel = c.level; battery.caseCharging = c.charging }
                 }
+                checkLowBattery()
             case NT.gestureReply:
                 log("gesture table received (\(NT.decodeGestures(f).count) entries)")
                 let all = NT.decodeGestures(f)
@@ -435,5 +516,122 @@ final class DialEngine: ObservableObject {
         if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    // MARK: Per-app profiles
+
+    private func frontAppChanged(_ app: NSRunningApplication?) {
+        let before = activeProfile?.id
+        withAnimation(.smooth) {
+            // CMF Dial's own window in front counts as "no app", so the window always shows the sidebar choice.
+            if let app, app.processIdentifier != getpid() {
+                frontBundleID = app.bundleIdentifier
+                frontName = app.localizedName ?? ""
+            } else {
+                frontBundleID = nil
+                frontName = ""
+            }
+        }
+        if activeProfile?.id != before {
+            log("front app \(frontName.isEmpty ? "CMF Dial" : frontName): \(activeProfile.map { "profile → \($0.presetID)" } ?? "sidebar preset \(settings.presetID)")")
+        }
+    }
+
+    func addProfile(bundleID: String, name: String) {
+        guard !settings.appProfiles.contains(where: { $0.bundleID == bundleID }) else { return }
+        withAnimation(.smooth) {
+            settings.appProfiles.append(AppProfile(bundleID: bundleID, name: name, presetID: Self.suggestedPreset(for: bundleID)))
+        }
+    }
+
+    func setProfile(_ bundleID: String, preset: String) {
+        guard let i = settings.appProfiles.firstIndex(where: { $0.bundleID == bundleID }) else { return }
+        withAnimation(.smooth) { settings.appProfiles[i].presetID = preset }
+    }
+
+    func removeProfile(_ bundleID: String) {
+        withAnimation(.smooth) { settings.appProfiles.removeAll { $0.bundleID == bundleID } }
+    }
+
+    /// A sensible first pick for well-known apps; anything else starts on Scroll Page.
+    static func suggestedPreset(for bundleID: String) -> String {
+        let b = bundleID.lowercased()
+        let table: [(String, [String])] = [
+            ("tracks", ["com.apple.music", "com.spotify.client", "com.apple.podcasts"]),
+            ("seek", ["com.colliderli.iina", "org.videolan.vlc", "com.apple.quicktimeplayerx", "com.apple.tv"]),
+            ("brush", ["com.adobe.photoshop", "com.seriflabs.affinityphoto", "com.pixelmatorteam", "com.adobe.illustrator"]),
+            ("zoom", ["com.figma.desktop", "com.bohemiancoding.sketch", "com.apple.preview", "com.apple.freeform"]),
+            ("tabs", ["com.apple.finder"]),
+        ]
+        return table.first { $0.1.contains { b.hasPrefix($0) } }?.0 ?? "scroll"
+    }
+
+    // MARK: Menu bar battery + low-battery warning
+
+    /// Text next to the menu bar icon: the lower earbud or the case, while connected.
+    var menuBarText: String? {
+        guard connected else { return nil }
+        switch settings.menuBarBattery {
+        case "buds": return [battery.left, battery.right].compactMap { $0 }.min().map { "\($0)%" }
+        case "case": return battery.caseLevel.map { "\($0)%" }
+        default: return nil
+        }
+    }
+
+    /// Warns once when an earbud or the case drops to 15%; it re-arms after charging or going back above 25%.
+    private func checkLowBattery() {
+        guard settings.lowBatteryWarning else { return }
+        let parts: [(key: String, name: String, level: Int?, charging: Bool)] = [
+            ("left", "Left earbud", battery.left, battery.leftCharging),
+            ("right", "Right earbud", battery.right, battery.rightCharging),
+            ("case", "Case", battery.caseLevel, battery.caseCharging),
+        ]
+        var low: [String] = []
+        for p in parts {
+            guard let level = p.level else { continue }
+            if p.charging || level >= 25 { warnedLow.remove(p.key); continue }
+            if level <= 15, !warnedLow.contains(p.key) {
+                warnedLow.insert(p.key)
+                low.append("\(p.name) \(level)%")
+            }
+        }
+        guard !low.isEmpty else { return }
+        let body = low.joined(separator: " · ")
+        log("low battery: \(body)")
+        flash("Battery low: \(body)")
+        notify(title: "\(deviceName) battery low", body: body)
+    }
+
+    /// Posts a system notification. macOS asks for permission the first time one is needed.
+    private func notify(title: String, body: String) {
+        guard !preview, Bundle.main.bundleURL.pathExtension == "app" else { return }
+        let center = UNUserNotificationCenter.current()
+        center.requestAuthorization(options: [.alert, .sound]) { granted, error in
+            guard granted else { log("notifications not allowed\(error.map { ": \($0)" } ?? "")"); return }
+            let content = UNMutableNotificationContent()
+            content.title = title
+            content.body = body
+            center.add(UNNotificationRequest(identifier: "battery-\(UUID().uuidString)", content: content, trigger: nil))
+        }
+    }
+
+    // MARK: Launch at login
+
+    var launchAtLogin: Bool { loginItem == .enabled || loginItem == .requiresApproval }
+
+    func refreshLoginItem() {
+        guard !preview else { return }
+        loginItem = SMAppService.mainApp.status
+    }
+
+    func setLaunchAtLogin(_ on: Bool) {
+        do {
+            if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            log("launch at login \(on ? "register" : "unregister") failed: \(error)")
+            flash("Couldn't change Launch at login")
+        }
+        refreshLoginItem()
+        if loginItem == .requiresApproval { SMAppService.openSystemSettingsLoginItems() }
     }
 }

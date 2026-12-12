@@ -22,6 +22,12 @@ func renderSnapshot(path: String, tab: String, scheme: String) {
     engine.outputName = "CMF Buds Pro 2"
     engine.settings.presetID = "apps"
     engine.settings.appearance = scheme
+    engine.settings.appProfiles = [
+        AppProfile(bundleID: "com.apple.Safari", name: "Safari", presetID: "scroll"),
+        AppProfile(bundleID: "com.apple.Music", name: "Music", presetID: "tracks"),
+        AppProfile(bundleID: "com.apple.Preview", name: "Preview", presetID: "zoom"),
+    ]
+    engine.frontBundleID = tab == "apps" ? "com.apple.Safari" : nil
     engine.gestures = [
         GestureEntry(dev: 4, common: 1, type: 1, action: 2), GestureEntry(dev: 4, common: 1, type: 2, action: 9),
         GestureEntry(dev: 4, common: 1, type: 3, action: 8), GestureEntry(dev: 4, common: 1, type: 7, action: 11),
@@ -47,7 +53,7 @@ func renderSnapshot(path: String, tab: String, scheme: String) {
         return
     }
     if tab == "panels" {
-        let v = VStack(spacing: 14) { OnBudsPanel(); ReconnectPanel() }
+        let v = VStack(spacing: 14) { AppsPanel(); OnBudsPanel(); ReconnectPanel(); GeneralPanel() }
             .padding(22).frame(width: 700).background(Theme.bg)
             .environmentObject(engine)
         let pr = ImageRenderer(content: v); pr.scale = 2

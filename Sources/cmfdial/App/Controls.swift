@@ -39,6 +39,7 @@ struct DialAction: Identifiable {
     let symbol: String
     let category: String
     var isVolume = false      // native volume: the engine stops fighting the buds' own volume
+    var repeats = false       // step-like: a fast spin may run it 2-3 times per tick
     var run: () -> Void = {}
 }
 
@@ -62,7 +63,7 @@ enum Catalog {
         DialAction(id: "shell", title: "Run a shell command…", symbol: "terminal", category: "Basic"),
 
         DialAction(id: "app.next", title: "Next app", symbol: "square.stack.3d.forward.dottedline", category: "Switching") { Switcher.step(forward: true) },
-        DialAction(id: "app.prev", title: "Previous app", symbol: "square.stack.3d.down.backward", category: "Switching") { Switcher.step(forward: false) },
+        DialAction(id: "app.prev", title: "Previous app", symbol: "square.stack.3d.down.right", category: "Switching") { Switcher.step(forward: false) },
         DialAction(id: "win.next", title: "Next window", symbol: "macwindow.on.rectangle", category: "Switching") { Input.key(50, cmd) },
         DialAction(id: "win.prev", title: "Previous window", symbol: "macwindow", category: "Switching") { Input.key(50, [cmd, shift]) },
         DialAction(id: "desk.right", title: "Desktop to the right", symbol: "rectangle.righthalf.inset.filled.arrow.right", category: "Switching") { Input.key(124, arrowFlags) },
@@ -77,22 +78,22 @@ enum Catalog {
         DialAction(id: "vol.up", title: "Volume up (native)", symbol: "speaker.wave.3.fill", category: "Media", isVolume: true),
         DialAction(id: "vol.down", title: "Volume down (native)", symbol: "speaker.wave.1.fill", category: "Media", isVolume: true),
 
-        DialAction(id: "scroll.down", title: "Scroll down", symbol: "arrow.down.to.line", category: "Navigation") { Input.scroll(-90) },
-        DialAction(id: "scroll.up", title: "Scroll up", symbol: "arrow.up.to.line", category: "Navigation") { Input.scroll(90) },
-        DialAction(id: "arrow.down", title: "Arrow down", symbol: "chevron.down", category: "Navigation") { Input.key(125) },
-        DialAction(id: "arrow.up", title: "Arrow up", symbol: "chevron.up", category: "Navigation") { Input.key(126) },
-        DialAction(id: "arrow.right", title: "Arrow right", symbol: "chevron.right", category: "Navigation") { Input.key(124) },
-        DialAction(id: "arrow.left", title: "Arrow left", symbol: "chevron.left", category: "Navigation") { Input.key(123) },
+        DialAction(id: "scroll.down", title: "Scroll down", symbol: "arrow.down.to.line", category: "Navigation", repeats: true) { Input.scroll(-90) },
+        DialAction(id: "scroll.up", title: "Scroll up", symbol: "arrow.up.to.line", category: "Navigation", repeats: true) { Input.scroll(90) },
+        DialAction(id: "arrow.down", title: "Arrow down", symbol: "chevron.down", category: "Navigation", repeats: true) { Input.key(125) },
+        DialAction(id: "arrow.up", title: "Arrow up", symbol: "chevron.up", category: "Navigation", repeats: true) { Input.key(126) },
+        DialAction(id: "arrow.right", title: "Arrow right", symbol: "chevron.right", category: "Navigation", repeats: true) { Input.key(124) },
+        DialAction(id: "arrow.left", title: "Arrow left", symbol: "chevron.left", category: "Navigation", repeats: true) { Input.key(123) },
 
-        DialAction(id: "seek.fwd", title: "Seek forward", symbol: "goforward", category: "Video") { Input.key(124) },
-        DialAction(id: "seek.back", title: "Seek back", symbol: "gobackward", category: "Video") { Input.key(123) },
+        DialAction(id: "seek.fwd", title: "Seek forward", symbol: "goforward", category: "Video", repeats: true) { Input.key(124) },
+        DialAction(id: "seek.back", title: "Seek back", symbol: "gobackward", category: "Video", repeats: true) { Input.key(123) },
         DialAction(id: "short.next", title: "Next short / reel", symbol: "chevron.down.square", category: "Video") { Input.key(125) },
         DialAction(id: "short.prev", title: "Previous short / reel", symbol: "chevron.up.square", category: "Video") { Input.key(126) },
-        DialAction(id: "brush.up", title: "Brush bigger  ]", symbol: "paintbrush.pointed.fill", category: "Creative") { Input.key(30) },
-        DialAction(id: "brush.down", title: "Brush smaller  [", symbol: "paintbrush.pointed", category: "Creative") { Input.key(33) },
+        DialAction(id: "brush.up", title: "Brush bigger  ]", symbol: "paintbrush.pointed.fill", category: "Creative", repeats: true) { Input.key(30) },
+        DialAction(id: "brush.down", title: "Brush smaller  [", symbol: "paintbrush.pointed", category: "Creative", repeats: true) { Input.key(33) },
 
-        DialAction(id: "zoom.in", title: "Zoom in", symbol: "plus.magnifyingglass", category: "Editing") { Input.key(24, cmd) },
-        DialAction(id: "zoom.out", title: "Zoom out", symbol: "minus.magnifyingglass", category: "Editing") { Input.key(27, cmd) },
+        DialAction(id: "zoom.in", title: "Zoom in", symbol: "plus.magnifyingglass", category: "Editing", repeats: true) { Input.key(24, cmd) },
+        DialAction(id: "zoom.out", title: "Zoom out", symbol: "minus.magnifyingglass", category: "Editing", repeats: true) { Input.key(27, cmd) },
         DialAction(id: "redo", title: "Redo", symbol: "arrow.uturn.forward", category: "Editing") { Input.key(6, [cmd, shift]) },
         DialAction(id: "undo", title: "Undo", symbol: "arrow.uturn.backward", category: "Editing") { Input.key(6, cmd) },
 
@@ -104,8 +105,8 @@ enum Catalog {
         DialAction(id: "sc.closetab", title: "Close tab / window", symbol: "xmark.square", category: "Shortcuts") { Input.key(13, cmd) },
         DialAction(id: "sc.reopen", title: "Reopen closed tab", symbol: "arrow.uturn.backward.square", category: "Shortcuts") { Input.key(17, [cmd, shift]) },
 
-        DialAction(id: "bright.up", title: "Brightness up", symbol: "sun.max.fill", category: "Display") { postMediaKey(2) },
-        DialAction(id: "bright.down", title: "Brightness down", symbol: "sun.min.fill", category: "Display") { postMediaKey(3) },
+        DialAction(id: "bright.up", title: "Brightness up", symbol: "sun.max.fill", category: "Display", repeats: true) { postMediaKey(2) },
+        DialAction(id: "bright.down", title: "Brightness down", symbol: "sun.min.fill", category: "Display", repeats: true) { postMediaKey(3) },
     ]
 
     static let byID: [String: DialAction] = Dictionary(uniqueKeysWithValues: actions.map { ($0.id, $0) })

@@ -17,6 +17,125 @@ enum Theme {
     static let text = adaptive((0.94, 0.94, 0.94, 1), (0.016, 0.016, 0.016, 1))
     static let dim = adaptive((0.55, 0.55, 0.55, 1), (0.42, 0.42, 0.43, 1))
     static let accent = Color(red: 0.94, green: 0.39, blue: 0.24)   // CMF-style orange (approximate)
+
+    /// Fixed status colours, kept apart from the dial colours so a warning never reads as "the current job".
+    static let alert = adaptive((1.00, 0.36, 0.33, 1), (0.82, 0.12, 0.12, 1))
+    static let good = adaptive((0.33, 0.86, 0.47, 1), (0.07, 0.55, 0.22, 1))
+    static let caution = adaptive((1.00, 0.78, 0.26, 1), (0.70, 0.48, 0.00, 1))
+}
+
+// MARK: - Dial colours
+
+/// Every dial job has its own colour. The window takes on the colour of whatever the dial does right now
+/// (the sidebar preset, or the front app's own job), so you can tell the mode at a glance.
+extension Theme {
+    typealias RGB = (Double, Double, Double)
+
+    /// (dark mode, light mode). Light variants are deeper so icons and text keep 3:1 on white.
+    private static let palette: [String: (RGB, RGB)] = [
+        "apps":       ((0.29, 0.54, 1.00), (0.10, 0.36, 0.92)),   // electric blue
+        "windows":    ((0.50, 0.45, 1.00), (0.33, 0.27, 0.90)),   // indigo
+        "desktops":   ((0.72, 0.42, 1.00), (0.52, 0.22, 0.86)),   // violet
+        "tabs":       ((0.13, 0.82, 0.73), (0.00, 0.52, 0.47)),   // teal
+        "tracks":     ((1.00, 0.33, 0.58), (0.84, 0.09, 0.40)),   // hot pink
+        "scroll":     ((0.98, 0.45, 0.27), (0.86, 0.30, 0.10)),   // CMF orange
+        "seek":       ((0.22, 0.78, 1.00), (0.00, 0.48, 0.74)),   // cyan
+        "shorts":     ((0.93, 0.36, 0.96), (0.70, 0.12, 0.72)),   // magenta
+        "brush":      ((1.00, 0.38, 0.36), (0.82, 0.13, 0.15)),   // paint red
+        "zoom":       ((0.32, 0.90, 0.62), (0.03, 0.55, 0.33)),   // mint
+        "undo":       ((0.74, 0.93, 0.25), (0.36, 0.53, 0.00)),   // lime
+        "brightness": ((1.00, 0.85, 0.24), (0.70, 0.52, 0.00)),   // sun yellow
+        "volume":     ((0.36, 0.86, 0.36), (0.12, 0.55, 0.16)),   // green
+        "custom":     ((0.70, 0.72, 0.78), (0.36, 0.38, 0.44)),   // silver
+    ]
+
+    private static func rgb(_ id: String, dark: Bool) -> RGB {
+        let p = palette[id] ?? palette["scroll"]!
+        return dark ? p.0 : p.1
+    }
+
+    private static func luminance(_ c: RGB) -> Double {
+        func lin(_ v: Double) -> Double { v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4) }
+        return 0.2126 * lin(c.0) + 0.7152 * lin(c.1) + 0.0722 * lin(c.2)
+    }
+
+    private static func dynamic(_ make: @escaping (Bool) -> RGB) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let c = make(appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua)
+            return NSColor(srgbRed: c.0, green: c.1, blue: c.2, alpha: 1)
+        })
+    }
+
+    /// The colour of a dial job (preset id).
+    static func dial(_ id: String) -> Color { dynamic { rgb(id, dark: $0) } }
+
+    /// Black or white, whichever reads better on top of `dial(id)`.
+    static func ink(_ id: String) -> Color {
+        dynamic { luminance(rgb(id, dark: $0)) > 0.179 ? (0.02, 0.02, 0.02) : (1, 1, 1) }
+    }
+}
+
+private struct DialTintKey: EnvironmentKey { static let defaultValue = Theme.dial("scroll") }
+private struct DialInkKey: EnvironmentKey { static let defaultValue = Theme.ink("scroll") }
+
+extension EnvironmentValues {
+    /// Colour of what the dial does right now. Set once at the window root and animated when the job changes.
+    var dialTint: Color { get { self[DialTintKey.self] } set { self[DialTintKey.self] = newValue } }
+    /// Text/icon colour to use on top of `dialTint`.
+    var dialInk: Color { get { self[DialInkKey.self] } set { self[DialInkKey.self] = newValue } }
+}
+
+// MARK: - Motion helpers
+
+private struct SlideBlur: ViewModifier {
+    var x: CGFloat = 0, y: CGFloat = 0, blur: CGFloat, opacity: Double
+    func body(content: Content) -> some View { content.offset(x: x, y: y).blur(radius: blur).opacity(opacity) }
+}
+
+extension AnyTransition {
+    /// Slides a little in the direction of travel while coming into focus. Falls back to a fade with Reduce Motion.
+    static func slideBlur(_ dx: CGFloat, reduceMotion: Bool = false) -> AnyTransition {
+        reduceMotion ? .opacity
+            : .modifier(active: SlideBlur(x: dx, blur: 10, opacity: 0), identity: SlideBlur(blur: 0, opacity: 1))
+    }
+
+    /// Same idea, vertically: drops in from above (negative dy) or rises from below.
+    static func dropBlur(_ dy: CGFloat, reduceMotion: Bool = false) -> AnyTransition {
+        reduceMotion ? .opacity
+            : .modifier(active: SlideBlur(y: dy, blur: 8, opacity: 0), identity: SlideBlur(blur: 0, opacity: 1))
+    }
+}
+
+/// Coloured, tactile button: tinted fill, presses in slightly.
+struct TintButtonStyle: ButtonStyle {
+    @Environment(\.dialTint) private var tint
+    @Environment(\.isEnabled) private var enabled
+    var solid = false
+    var shape: AnyShape = AnyShape(Capsule())
+
+    func makeBody(configuration: Configuration) -> some View {
+        TintButtonBody(configuration: configuration, tint: tint, solid: solid, shape: shape, enabled: enabled)
+    }
+}
+
+private struct TintButtonBody: View {
+    let configuration: ButtonStyleConfiguration
+    let tint: Color, solid: Bool, shape: AnyShape, enabled: Bool
+    @Environment(\.dialInk) private var ink
+    @State private var hover = false
+
+    var body: some View {
+        configuration.label
+            .foregroundStyle(solid ? ink : tint)
+            .background(shape.fill(tint.opacity(solid ? 1 : (hover ? 0.24 : 0.15))))
+            .overlay(shape.stroke(tint.opacity(solid ? 0 : 0.45), lineWidth: 1))
+            .contentShape(shape)
+            .scaleEffect(configuration.isPressed ? 0.95 : 1)
+            .opacity(enabled ? 1 : 0.45)
+            .animation(.spring(response: 0.22, dampingFraction: 0.7), value: configuration.isPressed)
+            .animation(.easeOut(duration: 0.15), value: hover)
+            .onHover { hover = $0 }
+    }
 }
 
 // MARK: - Dot-matrix type (5x7 glyphs drawn as dots)
@@ -68,6 +187,8 @@ struct DotText: View {
     var dot: CGFloat = 2.6
     var gap: CGFloat = 1.4
     var color: Color = Theme.text
+    /// Digits roll to their new value instead of snapping (battery, volume).
+    var rolling = false
 
     private var chars: [Character] { Array(text.uppercased()) }
     private var pitch: CGFloat { dot + gap }
@@ -87,7 +208,8 @@ struct DotText: View {
                 .lineLimit(1)
                 .fixedSize()
                 .frame(height: 7 * pitch - gap, alignment: .center)
-                .animation(nil, value: text)
+                .contentTransition(rolling ? .numericText() : .identity)
+                .animation(rolling ? .snappy(duration: 0.35) : nil, value: text)
         } else {
             canvasBody
         }
@@ -128,7 +250,8 @@ struct Panel<Content: View>: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        // Slightly see-through so the window's dial colour tints every panel a little.
+        .background(Theme.surface.opacity(0.78), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Theme.line, lineWidth: 1))
     }
 }

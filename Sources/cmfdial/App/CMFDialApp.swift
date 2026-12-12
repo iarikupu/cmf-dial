@@ -15,8 +15,11 @@ struct CMFDialApp: App {
         MenuBarExtra {
             MenuContent().environmentObject(engine)
         } label: {
-            Image(systemName: engine.settings.enabled ? "dial.medium.fill" : "dial.medium")
-                .onAppear { engine.start() }
+            HStack(spacing: 3) {
+                Image(systemName: engine.settings.enabled ? "dial.medium.fill" : "dial.medium")
+                if let t = engine.menuBarText { Text(t) }
+            }
+            .onAppear { engine.start() }
         }
         .menuBarExtraStyle(.menu)
     }
@@ -27,6 +30,10 @@ struct MenuContent: View {
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
+        if let p = engine.activeProfile {
+            Text("In \(p.name): \(engine.preset.title)")
+            Divider()
+        }
         Toggle("Remapping on", isOn: $engine.settings.enabled)
         Divider()
         Button("Connect buds") { engine.reconnect() }.keyboardShortcut("r")
