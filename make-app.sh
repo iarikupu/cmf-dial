@@ -35,7 +35,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 
 # Sign with the local "CMF Dial Local Signing" identity when present, so macOS keeps granted permissions
-# (Accessibility etc.) across rebuilds; otherwise fall back to an ad-hoc signature.
+# (Accessibility etc.) across rebuilds. Otherwise sign ad-hoc with an identifier-only designated requirement:
+# the signature then doesn't bake in this build's code hash, which gives macOS the best chance of keeping
+# the permission without a certificate. If it ever asks again after a rebuild, switch it on and relaunch once.
 ID=$(security find-identity -p codesigning | grep "CMF Dial Local Signing" | head -1 | awk '{print $2}')
-if [ -n "$ID" ]; then codesign --force --sign "$ID" "$APP" && echo "Signed with local identity"; else codesign --force --sign - "$APP"; fi
+if [ -n "$ID" ]; then
+    codesign --force --sign "$ID" "$APP" && echo "Signed with local identity"
+else
+    codesign --force --sign - --identifier local.cmfdial.app -r='designated => identifier "local.cmfdial.app"' "$APP"
+    echo "Signed ad-hoc (identifier-only requirement)"
+fi
 echo "Built $APP"

@@ -45,16 +45,19 @@ First launch:
 ## Using the app
 | Where | What it's for |
 |---|---|
-| **Sidebar** | Pick what turning the dial does (presets, or **Custom…** to choose each direction or a shell command). Reverse direction, light/dark theme. |
+| **Sidebar** | Pick what turning the dial does (presets, or **Custom…** to choose each direction or a shell command). Reverse direction, light/dark theme. Each job has its own colour, and the whole window takes on the colour of what the dial does right now, including an app's own job from the **Apps** tab. |
 | **Status strip** | Connection, left / right / case battery, where sound is playing, and whether the dial is in Volume mode. |
-| **Overview** | Live case view that reacts to each turn and press, a 16-step volume panel (remapped turns flash a "ghost" step), and recent actions. Preview buttons fire an action without touching the dial. |
+| **Overview** | Live case view that reacts to each turn and press (a light sweeps around the dial in the direction you turn), a 16-step volume panel (remapped turns flash a "ghost" step), and recent actions. Preview buttons fire an action without touching the dial. |
 | **Presses** | Choose what a single, double or triple press does on the Mac. Press-and-hold stays on the buds. |
+| **Apps** | Give apps their own dial job: for example scroll in Safari, skip tracks in Music, zoom in Preview. Whenever one of these apps is in front, its choice replaces the sidebar's. |
 | **Controls** | Everything currently set on the buds (dial and each earbud), editable. |
-| **Reconnect** | Connect the buds, play sound on them, switch the dial to Volume, refresh, plus automatic options for when they reconnect. |
-| **Menu bar** | Remapping on/off, **Connect buds** (⌘R), **Play sound on buds** (⌘O), **Switch dial to Volume** (⌘D), open the window, quit. |
+| **Settings** | Reconnect shortcuts and automatic options for when the buds reconnect, plus launch at login, bigger steps on a fast spin, the low-battery warning, and what the menu bar shows. |
+| **Menu bar** | Icon with the lower earbud's (or the case's) battery. Menu: the front app's dial job, remapping on/off, **Connect buds** (⌘R), **Play sound on buds** (⌘O), **Switch dial to Volume** (⌘D), presets, open the window, quit. |
 
 ## What the dial can do
-**Presets for turning:** Switch Apps, Switch Windows, Switch Desktops, Browser Tabs, Skip Tracks, Scroll Page, Seek Video, Reels / Shorts, Brush Size, Zoom, Undo / Redo, Screen Brightness, Volume (stock), Custom.
+**Presets for turning:** Switch Apps, Switch Windows, Switch Desktops, Browser Tabs, Skip Tracks, Scroll Page, Seek Video, Reels / Shorts, Brush Size, Zoom, Undo / Redo, Screen Brightness, Volume (stock), Custom. Any preset except Custom can also be given to a single app on the **Apps** tab.
+
+**Spin speed:** while the dial keeps spinning quickly in one direction, scroll, zoom, arrow, seek, brush and brightness steps run 2–3× per click. Switching, track skipping, undo and shell commands always run once per click. Turn it off under **Settings**.
 
 **Actions available in Custom and for presses:**
 
@@ -73,7 +76,7 @@ First launch:
 New actions go in `Catalog.actions` in [`Sources/cmfdial/App/Controls.swift`](Sources/cmfdial/App/Controls.swift); new presets in `Catalog.presets`.
 
 ## Keep permissions across rebuilds
-macOS ties the Accessibility permission to the app's code signature. An ad-hoc signed app gets a new signature on every build, so macOS quietly stops trusting it. To avoid that, create a self-signed code-signing identity once. `make-app.sh` uses it automatically:
+macOS ties the Accessibility permission to the app's code signature. Without a certificate, `make-app.sh` signs ad-hoc with an identifier-only requirement, which usually lets macOS keep the permission across rebuilds. If macOS still forgets it after a rebuild (the log shows `Accessibility trusted: false`), create a self-signed code-signing identity once. `make-app.sh` then uses it automatically:
 
 1. Open **Keychain Access** → menu **Keychain Access → Certificate Assistant → Create a Certificate…**
 2. Name: `CMF Dial Local Signing` · Identity Type: **Self-Signed Root** · Certificate Type: **Code Signing** → Create.
@@ -93,7 +96,9 @@ tail -f ~/Library/Logs/CMFDial.log
 | Turning the dial does nothing at all | The dial must be in Volume mode (**Reconnect → Switch dial to Volume**) and sound must be playing on the buds. |
 | The volume changes instead of running the action | The preset is **Volume (stock)** or remapping is switched off. |
 | Buds won't connect | Open the case lid, then **Connect buds**. If they're connected to your phone, disconnect them there first. |
-| Battery / Controls are empty | The control channel opens a few seconds after connecting. Click **Refresh** on the Reconnect tab. |
+| Battery / Controls are empty | The control channel opens a few seconds after connecting. Click **Refresh from buds** on the Settings tab. |
+| The dial does something else in one app | That app has its own job on the **Apps** tab. Change or remove it there. |
+| No low-battery notification | Allow notifications for CMF Dial in System Settings → Notifications. macOS asks the first time a warning is due. |
 | Presses aren't picked up | Check the log for `media key … pid=…` lines. If presses show `pid=0`, switch off **Ignore keyboard media keys** on the Presses tab. |
 
 ## Command line
@@ -142,7 +147,8 @@ Sources/cmfdial/
   Actions.swift       Cmd+Tab switcher, media keys, headless actions
   Config.swift, Util.swift, BLE.swift
   App/
-    Engine.swift      dial ticks, presses, buds state, reconnect helpers
+    Engine.swift      dial ticks, presses, buds state, per-app profiles, battery warning, login item
+    AppsPanel.swift   Apps tab and the General settings panel
     Controls.swift    action catalog and presets
     MediaKeyTap.swift event tap for dial presses
     ContentView.swift, Sidebar.swift, ProductStage.swift, CaseView.swift, Theme.swift
@@ -158,6 +164,8 @@ docs/PROTOCOL.md      what's known about the buds' control protocol
 - Press-and-hold is handled by the buds (voice assistant, low-lag mode or nothing) and can't be mapped to a Mac action.
 - Dial presses have only been lightly tested on real hardware. If presses don't reach the event tap on your macOS version, the log shows no `media key` lines.
 - Each remapped tick briefly changes the volume before it's put back.
+- An app on the **Apps** tab that isn't set to Switch Apps can't be left with the dial; use ⌘Tab or click another app.
+- Spin speed is measured between processed ticks, which arrive at most every ~0.2 s, so very fast spins are capped there.
 - Tested with CMF Buds Pro 2 only.
 
 ## Assets
