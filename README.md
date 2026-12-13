@@ -17,7 +17,7 @@ It also shows battery for each bud and the case, the current volume, everything 
 - [Command line](#command-line)
 - [Project layout](#project-layout)
 - [Known limitations](#known-limitations)
-- [Assets](#assets) · [Credits](#credits)
+- [Assets](#assets) · [Credits](#credits) · [Changelog](CHANGELOG.md)
 
 ## How it works
 - **Turning the dial.** With the dial's rotation set to **Volume**, the buds report every click as a small volume step (1/16). The app watches those steps, works out the direction, runs your action and puts the volume back, so the real volume doesn't drift.

@@ -2,6 +2,8 @@
 # Builds "CMF Dial.app" next to this script.
 set -e
 cd "$(dirname "$0")"
+VERSION="1.1.0"   # shown in Finder → Get Info; bump with each release
+BUILD="2"
 swift build -c release
 APP="CMF Dial.app"
 rm -rf "$APP"
@@ -26,8 +28,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>ATSApplicationFontsPath</key><string>Fonts</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.0</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
+  <key>CFBundleVersion</key><string>$BUILD</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSBluetoothAlwaysUsageDescription</key><string>CMF Dial talks to your CMF earbuds to read the case dial and battery.</string>
